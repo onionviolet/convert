@@ -14,6 +14,7 @@ declare global {
       files: FileData[],
       from: ConvertPathNode,
       to: ConvertPathNode,
+      options?: { settings?: Record<string, unknown> },
     ) => Promise<{
       files: FileData[];
       path: ConvertPathNode[];
@@ -73,9 +74,14 @@ const dummyHandler: FormatHandler = {
   },
 };
 
-function attemptConversion(files: string[], from: FileFormat, to: FileFormat) {
+function attemptConversion(
+  files: string[],
+  from: FileFormat,
+  to: FileFormat,
+  settings: Record<string, unknown> = {},
+) {
   return page.evaluate(
-    async (testFileNames, from, to) => {
+    async (testFileNames, from, to, settings) => {
       const files: FileData[] = [];
       for (const fileName of testFileNames) {
         files.push({
@@ -83,11 +89,12 @@ function attemptConversion(files: string[], from: FileFormat, to: FileFormat) {
           name: fileName,
         });
       }
-      return await window.tryConvertByTraversing(files, from, to);
+      return await window.tryConvertByTraversing(files, from, to, { settings });
     },
     files,
     { format: from, handler: dummyHandler },
     { format: to, handler: dummyHandler },
+    settings,
   );
 }
 
@@ -244,3 +251,48 @@ afterAll(async () => {
   await browser.close();
   await server.close();
 });
+
+const MB = 1024 * 1024;
+const largest = (files: FileData[]) => Math.max(...files.map((f) => Object.values(f.bytes).length));
+
+test(
+  "max file size: mp4 → mp4 lowers the video bitrate",
+  async () => {
+    const conversion = await attemptConversion(["doom.mp4"], Formats.MP4, Formats.MP4, {
+      maxSize: 0.03,
+    });
+
+    expect(conversion).toBeTruthy();
+    expect(largest(conversion!.files)).toBeLessThanOrEqual(0.03 * MB);
+  },
+  { timeout: 120000 },
+);
+
+test(
+  "max file size: mp3 → mp3 lowers the audio bitrate",
+  async () => {
+    const conversion = await attemptConversion(["gaster.mp3"], Formats.MP3, Formats.MP3, {
+      maxSize: 0.015,
+    });
+
+    expect(conversion).toBeTruthy();
+    expect(largest(conversion!.files)).toBeLessThanOrEqual(0.015 * MB);
+  },
+  { timeout: 120000 },
+);
+
+test(
+  "max file size: pptx → jpeg lowers the quality",
+  async () => {
+    const conversion = await attemptConversion(
+      ["chart-and-complex.pptx"],
+      Formats.PPTX,
+      Formats.JPEG,
+      { maxSize: 0.02 },
+    );
+
+    expect(conversion).toBeTruthy();
+    expect(largest(conversion!.files)).toBeLessThanOrEqual(0.02 * MB);
+  },
+  { timeout: 120000 },
+);

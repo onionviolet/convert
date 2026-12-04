@@ -1,7 +1,7 @@
 import {
   type FileFormat,
   type FileData,
-  type ConvertPathNode,
+  ConvertPathNode,
   type HandlerDefinition,
   formatIdentifier,
   sameFormat,
@@ -18,7 +18,7 @@ import { Mode, ModeEnum } from "./ui/ModeStore.js";
 import { ProgressStore, relayPortProgress } from "./ui/ProgressStore.js";
 import { detectFormats } from "./detectFormat.js";
 import { SpecialFormats } from "./Formats.js";
-import { distributeOptions, type ConvertOptions } from "./Settings.js";
+import { SIZE_KNOBS, distributeOptions, stepSupports, type ConvertOptions } from "./Settings.js";
 
 type FileRecord = Record<`${string}-${string}`, File>;
 
@@ -449,6 +449,98 @@ async function searchAndConvert(
   }
 }
 
+const MB = 1024 * 1024;
+const largestFile = (files: FileData[]) => Math.max(0, ...files.map((file) => file.bytes.length));
+const formatMB = (bytes: number) => `${(bytes / MB).toFixed(2)} MB`;
+
+/**
+ * Re-runs a finished conversion with a lower quality or bitrate on its last step until every
+ * output file is at most `maxBytes`. Returns the best result it found, or `done` unchanged.
+ */
+async function fitToSize(
+  originalFiles: FileData[],
+  done: { files: FileData[]; path: ConvertPathNode[] },
+  maxBytes: number,
+  abort: AbortSignal,
+) {
+  if (largestFile(done.files) <= maxBytes) return done;
+  const last = done.path.at(-1)!;
+  const knob = SIZE_KNOBS.find((key) => stepSupports(last, key, 1));
+  if (!knob) {
+    ProgressStore.log(
+      `${last.format.format.toUpperCase()} has no quality or bitrate setting, so the file size could not be lowered.`,
+      "warn",
+      "max size",
+    );
+    return done;
+  }
+
+  const run = async (value: number) => {
+    abort.throwIfAborted();
+    const path = done.path.slice(0, -1);
+    path.push(new ConvertPathNode(last.handler, last.format, { ...last.options, [knob]: value }));
+    ProgressStore.log(`Trying ${knob} ${value} to fit ${formatMB(maxBytes)}.`, "log", "max size");
+    // A failed try marks its path as a dead end, which must not block the next value.
+    deadEndAttempts = [];
+    return attemptConvertPath(originalFiles, path, abort);
+  };
+
+  const userValue = typeof last.options?.[knob] === "number" ? last.options[knob] : undefined;
+  let best: Awaited<ReturnType<typeof run>> = null;
+  let smallest = done;
+
+  if (knob === "quality") {
+    // Size is not linear in quality, so bisect: the highest quality that still fits wins.
+    let lo = 1;
+    let hi = Math.min(100, userValue ?? 100) - 1;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const attempt = await run(mid);
+      if (!attempt) break;
+      if (largestFile(attempt.files) < largestFile(smallest.files)) smallest = attempt;
+      if (largestFile(attempt.files) <= maxBytes) {
+        best = attempt;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+  } else {
+    // Size grows roughly in proportion to bitrate, so aim straight for the target.
+    let bitrate = userValue ?? (knob === "videoBitrate" ? 2000 : 128);
+    let size = largestFile(done.files);
+    if (userValue === undefined) {
+      const probe = await run(bitrate);
+      if (probe) size = largestFile(probe.files);
+    }
+    for (let i = 0; i < 4 && size > 0; i++) {
+      bitrate = Math.max(8, Math.floor((bitrate * maxBytes * 0.92) / size));
+      const attempt = await run(bitrate);
+      if (!attempt) break;
+      size = largestFile(attempt.files);
+      if (size < largestFile(smallest.files)) smallest = attempt;
+      if (size <= maxBytes) {
+        best = attempt;
+        break;
+      }
+      if (bitrate === 8) break;
+    }
+  }
+
+  if (best) {
+    ProgressStore.log(
+      `Fit to ${formatMB(maxBytes)}: largest file is ${formatMB(largestFile(best.files))}.`,
+      "log",
+      "max size",
+    );
+    return best;
+  }
+  ProgressStore.log(
+    `Could not get under ${formatMB(maxBytes)}. The smallest result is ${formatMB(largestFile(smallest.files))}.`,
+    "warn",
+    "max size",
+  );
+  return smallest;
+}
+
 window.tryConvertByTraversing = async function (
   files: FileData[],
   from: ConvertPathNode,
@@ -457,6 +549,19 @@ window.tryConvertByTraversing = async function (
     abort = ProgressStore.controller.signal,
     settings = {},
   }: { abort?: AbortSignal; settings?: ConvertOptions } = {},
+) {
+  const result = await findConversion(files, from, to, abort, settings);
+  const { maxSize } = settings;
+  if (!result || typeof maxSize !== "number") return result;
+  return fitToSize(files, result, maxSize * MB, abort);
+};
+
+async function findConversion(
+  files: FileData[],
+  from: ConvertPathNode,
+  to: ConvertPathNode,
+  abort: AbortSignal,
+  settings: ConvertOptions,
 ) {
   deadEndAttempts = [];
   await window.traversionGraph.clearDeadEndPaths();
@@ -480,7 +585,7 @@ window.tryConvertByTraversing = async function (
   deadEndAttempts = [];
   await window.traversionGraph.clearDeadEndPaths();
   return searchAndConvert(files, from, to, search);
-};
+}
 
 window.tryConvertByPath = async function (
   files: FileData[],

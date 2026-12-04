@@ -2,6 +2,7 @@ import { signal } from "@preact/signals";
 
 import type { FileFormat, HandlerDefinition } from "src/FormatHandler";
 import {
+  SIZE_KNOBS,
   Settings,
   isShared,
   isValidOption,
@@ -47,6 +48,8 @@ export function availableSettings(
         });
     }
   }
+  // Anything with a quality or bitrate can be squeezed to a file size.
+  if (SIZE_KNOBS.some((knob) => specs.has(knob))) specs.set("maxSize", Settings.maxSize);
   return specs;
 }
 

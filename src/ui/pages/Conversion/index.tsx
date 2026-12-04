@@ -15,6 +15,7 @@ import { detectFormatMatches } from "src/detectFormat";
 import ConversionHeader from "src/ui/components/Conversion/ConversionHeader";
 import FormatExplorer from "src/ui/components/Conversion/FormatExplorer";
 import LoadingScreen, { type ConversionRunState } from "src/ui/components/LoadingScreen";
+import { formatFileSize } from "src/ui/components/FileInfo";
 import Footer from "src/ui/components/Footer";
 import { ArrowLeft, ArrowRight, Plus } from "lucide-preact";
 import { PopupData } from "src/ui/AppState";
@@ -283,8 +284,10 @@ export default function Conversion() {
       }
 
       setOutputFiles(output.files);
+      const bytesIn = inputFileData.reduce((sum, file) => sum + file.bytes.length, 0);
+      const bytesOut = output.files.reduce((sum, file) => sum + file.bytes.length, 0);
       setRunDetail(
-        `${fromOption[0].format.toUpperCase()} → ${toOption[0].format.toUpperCase()} via ${output.path.map((c) => c.format.format).join(" → ")}`,
+        `${fromOption[0].format.toUpperCase()} → ${toOption[0].format.toUpperCase()} via ${output.path.map((c) => c.format.format).join(" → ")} · ${formatFileSize(bytesIn)} → ${formatFileSize(bytesOut)}`,
       );
       setRunState("done");
     } catch (e) {

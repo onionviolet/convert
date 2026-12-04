@@ -18,7 +18,7 @@ export default function ConversionLogs() {
       ) : (
         ProgressStore.logs.value.map((log, i) => (
           <div key={i} className={`log-entry level-${log.level}`}>
-            <span className="log-plugin">[{log.plugin}]</span>
+            {log.plugin && <span className="log-plugin">[{log.plugin}]</span>}
             <span className="log-message">{log.message}</span>
             <span className="log-time">
               {new Date(log.timestamp).toLocaleTimeString([], {

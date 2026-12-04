@@ -1,6 +1,10 @@
 import { ConvertPathNode, type FileFormat } from "./FormatHandler.js";
 
 export const SettingCategories = {
+  compression: {
+    label: "Compression",
+    note: "Lowers the quality or bitrate until each output file fits.",
+  },
   size: { label: "Size", note: "Streches the image when both are set." },
   quality: { label: "Quality", note: "1 is the smallest file, 100 the best quality." },
   video: { label: "Video" },
@@ -29,6 +33,8 @@ export type OptionSpec = OptionDisplay &
 
 // oxfmt-ignore
 export const Settings = {
+  // compression (handled by the converter, not by handlers)
+  maxSize: { meta: true, category: "compression", label: "Max file size", unit: "MB", type: "number", min: 0.001 },
   // size
   width: { content: true, category: "size", label: "Width", unit: "px", type: "number", min: 1, integer: true },
   height: { content: true, category: "size", label: "Height", unit: "px", type: "number", min: 1, integer: true },
@@ -45,7 +51,14 @@ export const Settings = {
   channels: { content: true, category: "audio", label: "Channels", type: "number", min: 1, max: 8, integer: true },
   // archive
   compression: { category: "archive", label: "Compression level", type: "number", min: 0, max: 9, integer: true },
-} satisfies Record<string, OptionSpec & { content?: true }>; // content settings are applied at each step
+} satisfies Record<string, OptionSpec & { content?: true; meta?: true }>; // content settings are applied at each step
+
+/** Settings that shrink the output as they go down, in the order `maxSize` tries them. */
+export const SIZE_KNOBS = ["videoBitrate", "quality", "audioBitrate"] as const;
+
+/** Meta settings are applied by the converter around a path, never passed to a handler. */
+export const isMeta = (key: string) =>
+  Boolean(own<OptionSpec & { meta?: true }>(Settings, key)?.meta);
 
 export type ConvertOptions = {
   [K in keyof typeof Settings]?: (typeof Settings)[K] extends { type: "number" }
@@ -121,7 +134,8 @@ function localKey(node: ConvertPathNode, key: string) {
   return isShared(local) ? undefined : local;
 }
 
-function stepSupports(node: ConvertPathNode, key: string, value: unknown) {
+export function stepSupports(node: ConvertPathNode, key: string, value: unknown) {
+  if (key === "maxSize") return SIZE_KNOBS.some((knob) => specOf(node.format, knob) !== undefined);
   const local = localKey(node, key);
   const spec = local === undefined ? undefined : specOf(node.format, local);
   return spec !== undefined && isValidOption(spec, value);
@@ -138,6 +152,7 @@ export function distributeOptions(path: ConvertPathNode[], settings: ConvertOpti
   );
   const unsupported: string[] = [];
   for (const [key, value] of Object.entries(settings)) {
+    if (isMeta(key)) continue;
     const content = own<OptionSpec & { content?: true }>(Settings, key)?.content;
     const steps = result
       .slice(content ? 1 : Math.max(1, result.length - 1))
